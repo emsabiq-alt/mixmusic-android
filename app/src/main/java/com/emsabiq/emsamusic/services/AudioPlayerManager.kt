@@ -57,6 +57,8 @@ object AudioPlayerManager {
     private var preloadedTrackId: String? = null
     private var preloadedStreamUrl: String? = null
     private var isTransitioning = false
+    private var resolveJob: Job? = null
+    private var lyricsJob: Job? = null
 
     val queue = mutableListOf<Track>()
     val originalQueue = mutableListOf<Track>()
@@ -101,6 +103,7 @@ object AudioPlayerManager {
                                 Player.STATE_BUFFERING -> _isLoading.value = true
                                 Player.STATE_READY -> {
                                     _isLoading.value = false
+                                    isTransitioning = false
                                     val d = duration
                                     if (d > 0) {
                                         val off = officialDurationMs
@@ -111,7 +114,12 @@ object AudioPlayerManager {
                                         }
                                     }
                                 }
-                                Player.STATE_ENDED -> handleTrackEnded()
+                                Player.STATE_ENDED -> {
+                                    if (!isTransitioning) {
+                                        isTransitioning = true
+                                        handleTrackEnded()
+                                    }
+                                }
                                 else -> {}
                             }
                         }
@@ -119,6 +127,7 @@ object AudioPlayerManager {
                         override fun onPlayerError(error: PlaybackException) {
                             _isLoading.value = false
                             _isPlaying.value = false
+                            isTransitioning = false
                         }
                     })
                 }
@@ -133,8 +142,12 @@ object AudioPlayerManager {
         _currentLyricIndex.value = 0
         _currentTimeMs.value = 0L
         _durationMs.value = (track.durationSeconds ?: 0) * 1000L
-        officialDurationMs = track.durationSeconds?.let { it * 1000L }
+        officialDurationMs = null
         isTransitioning = false
+        resolveJob?.cancel()
+        resolveJob = null
+        lyricsJob?.cancel()
+        lyricsJob = null
 
         if (fromQueue.isNotEmpty()) {
             originalQueue.clear()
@@ -147,8 +160,9 @@ object AudioPlayerManager {
         }
 
         // 1. Fetch lyrics & official duration in parallel
-        scope.launch {
+        lyricsJob = scope.launch {
             val pkg = LyricsService.fetchLyrics(track.title, track.artist, track.durationSeconds?.toDouble())
+            if (!isActive) return@launch
             _lyrics.value = pkg.lines
             pkg.officialDuration?.let { offSec ->
                 val offMs = (offSec * 1000).toLong()
@@ -160,9 +174,12 @@ object AudioPlayerManager {
         }
 
         // 2. Resolve Direct Stream URL (with Preload Cache) and play via ExoPlayer
-        scope.launch {
+        resolveJob = scope.launch {
             if (preloadedTrackId == track.id && preloadedStreamUrl != null) {
                 val cachedUrl = preloadedStreamUrl!!
+                preloadedTrackId = null
+                preloadedStreamUrl = null
+                if (!isActive) return@launch
                 startExoPlayback(cachedUrl, track, track.thumbnailUrl)
                 preloadNextTrack()
                 return@launch
@@ -177,11 +194,15 @@ object AudioPlayerManager {
                     actualId = found[0].id
                     if (found[0].thumbnailUrl.isNotEmpty()) {
                         resolvedThumb = found[0].thumbnailUrl
-                        _currentTrack.value = track.copy(thumbnailUrl = resolvedThumb)
+                        if (isActive && _currentTrack.value?.id == track.id) {
+                            _currentTrack.value = track.copy(thumbnailUrl = resolvedThumb)
+                        }
                     }
                 }
             }
+            if (!isActive) return@launch
             val streamUrl = YouTubeMusicService.resolveStreamUrl(actualId)
+            if (!isActive) return@launch
             if (streamUrl != null) {
                 startExoPlayback(streamUrl, track, resolvedThumb)
                 preloadNextTrack()
@@ -321,7 +342,33 @@ object AudioPlayerManager {
     }
 
     private fun handleTrackEnded() {
-        playNext()
+        when (_repeatMode.value) {
+            Player.REPEAT_MODE_ONE -> {
+                isTransitioning = false
+                seekTo(0)
+                resume()
+            }
+            Player.REPEAT_MODE_ALL -> {
+                playNext()
+            }
+            else -> {
+                if (queue.isNotEmpty()) {
+                    playNext()
+                } else if (originalQueue.isNotEmpty()) {
+                    val cur = _currentTrack.value
+                    val idx = originalQueue.indexOfFirst { it.id == cur?.id }
+                    if (idx != -1 && idx < originalQueue.size - 1) {
+                        playNext()
+                    } else {
+                        pause()
+                        isTransitioning = false
+                    }
+                } else {
+                    pause()
+                    isTransitioning = false
+                }
+            }
+        }
     }
 
     private fun startProgressTracking() {
@@ -334,7 +381,7 @@ object AudioPlayerManager {
 
                     // Cut off long video silence: if we reached the official duration, auto-advance
                     val maxDur = _durationMs.value
-                    if (maxDur > 0 && pos >= (maxDur - 500) && _isPlaying.value && !isTransitioning) {
+                    if (maxDur > 3_000 && pos >= (maxDur - 500) && _isPlaying.value && !isTransitioning) {
                         isTransitioning = true
                         handleTrackEnded()
                         return@launch

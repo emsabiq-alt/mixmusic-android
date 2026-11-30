@@ -69,10 +69,10 @@ object AudioPlayerManager {
             // Instant buffer load control: start playback with only 500ms of buffer
             val loadControl = DefaultLoadControl.Builder()
                 .setBufferDurationsMs(
-                    15_000, // minBufferMs
-                    30_000, // maxBufferMs
-                    500,    // bufferForPlaybackMs (Instant!)
-                    1_000   // bufferForPlaybackAfterRebufferMs
+                    20_000, // minBufferMs
+                    45_000, // maxBufferMs
+                    1_000,  // bufferForPlaybackMs
+                    2_000   // bufferForPlaybackAfterRebufferMs
                 )
                 .build()
 

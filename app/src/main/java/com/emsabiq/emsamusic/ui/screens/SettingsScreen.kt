@@ -146,7 +146,7 @@ fun SettingsScreen() {
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text("Versi Aplikasi", color = Color.White, fontSize = 15.sp)
-                        Text("v2.1.0 (iOS Matched)", color = SpotifyGrey, fontSize = 14.sp)
+                        Text("v2.1.1 (iOS Matched)", color = SpotifyGrey, fontSize = 14.sp)
                     }
                     HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
                     Row(
